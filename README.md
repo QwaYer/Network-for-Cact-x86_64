@@ -45,10 +45,12 @@ Override paths if needed:
 meson configure build-meson -Dkern_root=/path/to/CactKernel-x86_64 -Dlocal_repo=/path/to/LocalRepoCactOS-x86_64
 ```
 
-A single driver is still built as its own Meson project:
+A single driver is still built as its own Meson project. Its path options are
+resolved relative to the driver's own directory, so pass them absolute:
 
 ```sh
-meson setup drivers/yukon/build-meson --cross-file drivers/yukon/cross/x86_64-cact-clang.ini
+meson setup drivers/yukon/build-meson --cross-file drivers/yukon/cross/x86_64-cact-clang.ini \
+    -Dkern_root="$PWD/../CactKernel-x86_64" -Dlocal_repo="$PWD/../LocalRepoCactOS-x86_64"
 ninja -C drivers/yukon/build-meson stage
 ```
 
