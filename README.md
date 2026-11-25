@@ -76,10 +76,12 @@ for, so a bare name is enough:
 modload yukon.cctk                      # kernel streams it out of /dev/netdrvrepo
 ```
 
-Extract it by hand only when you want the `.cctk` as a file on disk:
+Extract it by hand only when you want the `.cctk` as a file on disk. The zstd
+CLI refuses a character device as a *named* input ("not a regular file"), so the
+node is piped in (`cat`) rather than passed as a filename:
 
 ```sh
-zstd -dc /dev/netdrvrepo | tar -x - -C / usr/lib/modules/yukon.cctk
+cat /dev/netdrvrepo | zstd -dc | tar -x - -C / usr/lib/modules/yukon.cctk
 modload /usr/lib/modules/yukon.cctk
 ```
 
