@@ -81,7 +81,7 @@ run_target('distclean',
 #
 # Every driver in drivers.list is compiled, its .cctk signed (the kernel refuses
 # an unsigned or stale-vermagic module) and packed under usr/lib/modules/ into a
-# ustar+zstd archive — the same shape as firmrepo.tar.zst, so firmextr can
+# ustar+zstd archive — the same shape as firmrepo.tar.zst, so zstd+tar can
 # stream one member out of /dev/netdrvrepo on demand and modload maps it.
 #
 # These modules deliberately do NOT go through <local_repo>/lib: the network

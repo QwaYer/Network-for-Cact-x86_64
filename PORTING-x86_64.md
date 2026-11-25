@@ -43,7 +43,7 @@
 `usr/lib/modules/` в `netdrvrepo.tar.zst` (ustar + `zstd -3`, в корне
 репозитория). GRUB кладёт архив третьим Multiboot2-модулем
 (`module2 /boot/netdrvrepo.tar.zst netdrvrepo`), ядро отдаёт его in-place как
-`/dev/netdrvrepo`; `firmextr -f /dev/netdrvrepo usr/lib/modules/<mod>.cctk`
+`/dev/netdrvrepo`; `zstd -dc /dev/netdrvrepo | tar -x - usr/lib/modules/<mod>.cctk`
 извлекает модуль, `modload` его грузит. Так сетевые модули едут отдельно от
 `localbinrepo` и не занимают его `.bss`-стейдж.
 
