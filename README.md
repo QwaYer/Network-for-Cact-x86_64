@@ -68,8 +68,15 @@ ninja -C build-meson netdrvrepo    # → netdrvrepo.tar.zst at the repository ro
 The target builds every driver in `drivers.list`, **signs** each `.cctk`
 (ECDSA P-256, via the kernel tree's `tools/cact_sign.py`) and packs them under
 `usr/lib/modules/` into a ustar + zstd archive — the same shape as
-`firmrepo.tar.zst`. At runtime the archive is not copied anywhere: `zstd` + `tar`
-stream a single member straight out of the device, and `modload` maps it:
+`firmrepo.tar.zst`. At runtime the archive is not copied anywhere: the kernel
+streams a single member straight out of `/dev/netdrvrepo` when a module is asked
+for, so a bare name is enough:
+
+```sh
+modload yukon.cctk                      # kernel streams it out of /dev/netdrvrepo
+```
+
+Extract it by hand only when you want the `.cctk` as a file on disk:
 
 ```sh
 zstd -dc /dev/netdrvrepo | tar -x - -C / usr/lib/modules/yukon.cctk
