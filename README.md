@@ -54,12 +54,38 @@ meson setup drivers/yukon/build-meson --cross-file drivers/yukon/cross/x86_64-ca
 ninja -C drivers/yukon/build-meson stage
 ```
 
+## 🚚 netdrvrepo — the boot module
+
+Every driver above is also packed into **`netdrvrepo.tar.zst`**, the archive GRUB
+hands to the kernel as the `netdrvrepo` Multiboot2 module
+(`module2 /boot/netdrvrepo.tar.zst netdrvrepo`) and the kernel serves in place as
+**`/dev/netdrvrepo`**:
+
+```sh
+ninja -C build-meson netdrvrepo    # → netdrvrepo.tar.zst at the repository root
+```
+
+The target builds every driver in `drivers.list`, **signs** each `.cctk`
+(ECDSA P-256, via the kernel tree's `tools/cact_sign.py`) and packs them under
+`usr/lib/modules/` into a ustar + zstd archive — the same shape as
+`firmrepo.tar.zst`. At runtime the archive is not copied anywhere: `firmextr`
+streams a single member straight out of the device, and `modload` maps it:
+
+```sh
+firmextr -C / -f /dev/netdrvrepo usr/lib/modules/yukon.cctk
+modload /usr/lib/modules/yukon.cctk
+```
+
+The archive is a build product (gitignored); the network driver set rides on its
+own boot module, so it is not packed into the `localbinrepo` image.
+
 ## 🗂️ Layout
 
 ```
 Network-for-Cact-x86_64/
 ├── drivers.list          ← canonical list of bundled drivers
 ├── meson.build           ← builds and stages every driver in drivers.list
+├── netdrvrepo.tar.zst    ← boot module (generated: ninja … netdrvrepo)
 └── drivers/
     ├── virtio-net/       ← virtio NIC module
     ├── yukon/            ← Yukon Ethernet module

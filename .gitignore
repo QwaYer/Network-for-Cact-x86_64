@@ -2,3 +2,4 @@
 *.cctk
 build-meson/
 drivers/*/build-meson/
+netdrvrepo.tar.zst

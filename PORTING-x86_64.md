@@ -36,12 +36,26 @@
 **Milestone:** `ninja -C build-meson stage` собирает все три `.cctk` и
 раскладывает их в `<local_repo>/lib/`.
 
+### Фаза 2 — загрузочный модуль `netdrvrepo`
+
+**Milestone:** `ninja -C build-meson netdrvrepo` собирает все три `.cctk`,
+подписывает их (`tools/cact_sign.py` дерева ядра, ECDSA P-256) и упаковывает под
+`usr/lib/modules/` в `netdrvrepo.tar.zst` (ustar + `zstd -3`, в корне
+репозитория). GRUB кладёт архив третьим Multiboot2-модулем
+(`module2 /boot/netdrvrepo.tar.zst netdrvrepo`), ядро отдаёт его in-place как
+`/dev/netdrvrepo`; `firmextr -f /dev/netdrvrepo usr/lib/modules/<mod>.cctk`
+извлекает модуль, `modload` его грузит. Так сетевые модули едут отдельно от
+`localbinrepo` и не занимают его `.bss`-стейдж.
+
 ## Проверки
 
 - **Сборка** — `meson setup build-meson && ninja -C build-meson stage`.
+- **Архив** — `ninja -C build-meson netdrvrepo` и `zstd -dc netdrvrepo.tar.zst | tar -tvf -`.
 - **`readelf -h`** — каждый `.cctk`: `ELF64`/`EM_X86_64`, тип `REL`.
 
 ## Открытые вопросы
 
 - **RT2800USB нет в `CactBridge-x86_64/drivers.list`** — модуль собирается
-  здесь, но в образ по-прежнему не попадает (Wi-Fi-стек, отдельная задача).
+  здесь, но в основной образ (`localbinrepo`) по-прежнему не попадает
+  (Wi-Fi-стек, отдельная задача). На загрузочный носитель он попадает в составе
+  `netdrvrepo.tar.zst`.

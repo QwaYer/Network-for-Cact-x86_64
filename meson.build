@@ -71,3 +71,68 @@ run_target('stage',
 # Meson reserves "clean".
 run_target('distclean',
   command: [bash, '-c', 'set -e; ' + _script_clean])
+
+# ------------------------------------------------------------------------------
+# netdrvrepo — the network driver archive GRUB hands over as the `netdrvrepo`
+# Multiboot2 module and the kernel serves in place as /dev/netdrvrepo.
+# ------------------------------------------------------------------------------
+#
+#   ninja -C build-meson netdrvrepo    # → netdrvrepo.tar.zst (repository root)
+#
+# Every driver in drivers.list is compiled, its .cctk signed (the kernel refuses
+# an unsigned or stale-vermagic module) and packed under usr/lib/modules/ into a
+# ustar+zstd archive — the same shape as firmrepo.tar.zst, so firmextr can
+# stream one member out of /dev/netdrvrepo on demand and modload maps it.
+#
+# These modules deliberately do NOT go through <local_repo>/lib: the network
+# set rides on its own boot module, so the localbinrepo image is not what
+# carries them.  The archive is built at the repository root, next to the
+# sources, and is gitignored (it is a build product).
+netdrvrepo_tar   = src_root / 'netdrvrepo.tar.zst'
+netdrvrepo_stage = src_root / 'build-meson' / 'netdrvrepo'
+netdrvrepo_moddir = netdrvrepo_stage / 'usr' / 'lib' / 'modules'
+
+signer  = kern_root / 'tools' / 'cact_sign.py'
+python3 = find_program('python3')
+zstd    = find_program('zstd')
+
+_script_netdrv = (
+  'set -o pipefail; ' +
+  'rm -rf "' + netdrvrepo_stage + '"; mkdir -p "' + netdrvrepo_moddir + '"; ')
+
+foreach _d : _drivers
+  _dir = src_root / 'drivers' / _d
+  # Configure on first use, then build the driver's default target (its .cctk)
+  # and collect it by extension — the module file name is the driver's own
+  # business, not this aggregator's.
+  _script_netdrv += (
+    'd="' + _dir + '"; ' +
+    'if [ ! -f "$d/build-meson/build.ninja" ]; then ' +
+    'meson setup "$d/build-meson" "$d" --cross-file "$d/cross/x86_64-cact-clang.ini" ' +
+    _opts + '; else meson configure "$d/build-meson" ' + _opts + ' > /dev/null; fi; ' +
+    ninja.full_path() + ' -C "$d/build-meson"; ' +
+    'cp -f "$d/build-meson"/*.cctk "' + netdrvrepo_moddir + '/"; ')
+endforeach
+
+# Sign, then pack with a read-back so a half-written archive (which would boot
+# fine and only surface later as an empty /dev/netdrvrepo) is not left behind.
+_script_netdrv += (
+  'count=$(ls "' + netdrvrepo_moddir + '"/*.cctk 2>/dev/null | wc -l); ' +
+  'if [ "$count" -eq 0 ]; then ' +
+  'echo "netdrvrepo: no .cctk built — nothing to pack" >&2; exit 1; fi; ' +
+  'for f in "' + netdrvrepo_moddir + '"/*.cctk; do ' +
+  python3.full_path() + ' "' + signer + '" "$f"; done; ' +
+  'want=$(tar --format=ustar -C "' + netdrvrepo_stage + '" -cf - usr | tar -tf -); ' +
+  'rm -f "' + netdrvrepo_tar + '"; ' +
+  'tar --format=ustar -C "' + netdrvrepo_stage + '" -cf - usr | ' +
+  zstd.full_path() + ' -3 -q -o "' + netdrvrepo_tar + '" -; ' +
+  'if ! got=$(' + zstd.full_path() + ' -dc "' + netdrvrepo_tar + '" | tar -tf -); then ' +
+  'echo "netdrvrepo: the packed archive is not readable — dropping ' + netdrvrepo_tar + '" >&2; ' +
+  'rm -f "' + netdrvrepo_tar + '"; exit 1; fi; ' +
+  'if [ "$want" != "$got" ]; then ' +
+  'echo "netdrvrepo: the packed archive does not match the stage — dropping ' + netdrvrepo_tar + '" >&2; ' +
+  'rm -f "' + netdrvrepo_tar + '"; exit 1; fi; ' +
+  'echo "netdrvrepo: wrote netdrvrepo.tar.zst ($count module(s))"; ')
+
+run_target('netdrvrepo',
+  command: [bash, '-c', _script_netdrv])
