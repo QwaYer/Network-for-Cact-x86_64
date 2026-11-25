@@ -1,0 +1,11 @@
+# Canonical list of the network drivers bundled in this repository.
+#
+# One subdirectory of drivers/ per line; blank lines and everything after a
+# '#' are ignored.  meson.build reads this file (from its own directory) and
+# builds and stages every module listed here.
+#
+# This list is this repository's own and is independent of CactBridge's
+# drivers.list, which selects the modules installed into the CactOS image.
+virtio-net
+yukon
+rt2800usb

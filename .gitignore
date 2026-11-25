@@ -1,0 +1,4 @@
+*.o
+*.cctk
+build-meson/
+drivers/*/build-meson/
