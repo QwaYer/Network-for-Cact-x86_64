@@ -23,6 +23,10 @@ extern net_driver_t *active_nic;
  * dereferenced.  Device MMIO lives in the direct map (uncached), shared by
  * every address space, so a BAR needs no vmm_map() of its own. */
 extern void* vmm_p2v(uint64_t phys);
+/* The inverse: the physical address behind a pointer the kernel can
+ * dereference.  The list/ring base registers and the LE address fields want the
+ * physical address, not the direct-map VA's low half. */
+extern uint64_t vmm_v2p(const void *ptr);
 extern skb_t *skb_alloc(void);
 extern void kfree_skb(skb_t *skb);
 extern uint8_t *skb_put(skb_t *skb, uint16_t len);
@@ -134,6 +138,13 @@ static yukon_status_le_t *g_st_le;
 #define OP_PACKET 0x41u
 #define OP_RXSTAT 0x60u
 
+/* A list entry names its buffer in a 32-bit `addr` field: the upper half of a
+ * 64-bit address needs a preceding OP_ADDR64 entry, which this driver does not
+ * emit.  The ring buffers are allocated once at probe, so native mode is enabled
+ * only when every buffer fits below 4 GiB — otherwise the device would DMA to
+ * the truncated address instead of failing visibly. */
+#define YUKON_LE_ADDR_MAX 0x100000000ull
+
 #define STAT_CTRL 0x0e80u
 #define STAT_LIST_ADDR_LO 0x0e88u
 #define STAT_LIST_ADDR_HI 0x0e8cu
@@ -174,10 +185,13 @@ static inline void yukon_mmio_write8(uint32_t off, uint8_t val) {
 }
 
 static void yukon_prefetch_init(uint32_t qaddr, uintptr_t ring_addr, uint16_t last_idx) {
+    /* The list start address is a 64-bit register pair (sky2: PREF_UNIT_ADDR_LO
+     * / _HI), so the list itself may live above 4 GiB. */
+    uint64_t ring_phys = vmm_v2p((const void *)ring_addr);
     yukon_mmio_write32(Y2_QADDR(qaddr, PREF_UNIT_CTRL), PREF_UNIT_RST_SET);
     yukon_mmio_write32(Y2_QADDR(qaddr, PREF_UNIT_CTRL), PREF_UNIT_RST_CLR);
-    yukon_mmio_write32(Y2_QADDR(qaddr, PREF_UNIT_ADDR_HI), 0);
-    yukon_mmio_write32(Y2_QADDR(qaddr, PREF_UNIT_ADDR_LO), (uint32_t)ring_addr);
+    yukon_mmio_write32(Y2_QADDR(qaddr, PREF_UNIT_ADDR_HI), (uint32_t)(ring_phys >> 32));
+    yukon_mmio_write32(Y2_QADDR(qaddr, PREF_UNIT_ADDR_LO), (uint32_t)ring_phys);
     yukon_mmio_write16(Y2_QADDR(qaddr, PREF_UNIT_LAST_IDX), last_idx);
     yukon_mmio_write32(Y2_QADDR(qaddr, PREF_UNIT_CTRL), PREF_UNIT_OP_ON);
 }
@@ -196,6 +210,11 @@ static int yukon_setup_native_tx(void) {
         g_tx_bufs[i] = (uint8_t *)kmalloc_aligned(YUKON_TX_BUF_SIZE, 16);
         if (!g_tx_bufs[i])
             return -1;
+        if (vmm_v2p(g_tx_bufs[i]) >= YUKON_LE_ADDR_MAX) {
+            printk("\x01" "4" "yukon (kmod): TX buffer above 4 GiB — a list entry "
+                             "cannot name it, native TX stays off");
+            return -1;
+        }
     }
 
     g_yukon.tx_put = 0;
@@ -220,8 +239,10 @@ static int yukon_setup_native_status(void) {
     g_yukon.st_idx = 0;
     yukon_mmio_write32(STAT_CTRL, SC_STAT_RST_SET);
     yukon_mmio_write32(STAT_CTRL, SC_STAT_RST_CLR);
-    yukon_mmio_write32(STAT_LIST_ADDR_HI, 0);
-    yukon_mmio_write32(STAT_LIST_ADDR_LO, (uint32_t)(uintptr_t)g_st_le);
+    /* 64-bit list start address, as in sky2 (STAT_LIST_ADDR_HI = addr >> 32). */
+    uint64_t st_phys = vmm_v2p((const void *)g_st_le);
+    yukon_mmio_write32(STAT_LIST_ADDR_HI, (uint32_t)(st_phys >> 32));
+    yukon_mmio_write32(STAT_LIST_ADDR_LO, (uint32_t)st_phys);
     yukon_mmio_write32(STAT_CTRL, SC_STAT_OP_ON);
     return 0;
 }
@@ -240,12 +261,17 @@ static int yukon_setup_native_rx(void) {
         g_rx_bufs[i] = (uint8_t *)kmalloc_aligned(YUKON_TX_BUF_SIZE, 16);
         if (!g_rx_bufs[i])
             return -1;
+        if (vmm_v2p(g_rx_bufs[i]) >= YUKON_LE_ADDR_MAX) {
+            printk("\x01" "4" "yukon (kmod): RX buffer above 4 GiB — a list entry "
+                             "cannot name it, native RX stays off");
+            return -1;
+        }
     }
 
     g_yukon.rx_put = 0;
     g_yukon.rx_cons = 0;
     for (i = 0; i < YUKON_TX_RING_SIZE; i++) {
-        g_rx_le[i].addr = (uint32_t)(uintptr_t)g_rx_bufs[i];
+        g_rx_le[i].addr = (uint32_t)vmm_v2p(g_rx_bufs[i]);
         g_rx_le[i].length = YUKON_TX_BUF_SIZE;
         g_rx_le[i].ctrl = 0;
         g_rx_le[i].opcode = (uint8_t)(OP_PACKET | HW_OWNER);
@@ -307,7 +333,7 @@ static int yukon_send_stub(skb_t *skb) {
             next = (uint16_t)((g_yukon.tx_put + 1u) % YUKON_TX_RING_SIZE);
             if (next != g_yukon.tx_cons) {
                 memcpy(g_tx_bufs[g_yukon.tx_put], skb_data(skb), len);
-                g_tx_le[g_yukon.tx_put].addr = (uint32_t)(uintptr_t)g_tx_bufs[g_yukon.tx_put];
+                g_tx_le[g_yukon.tx_put].addr = (uint32_t)vmm_v2p(g_tx_bufs[g_yukon.tx_put]);
                 g_tx_le[g_yukon.tx_put].length = len;
                 g_tx_le[g_yukon.tx_put].ctrl = 0;
                 g_tx_le[g_yukon.tx_put].opcode = (uint8_t)(OP_PACKET | HW_OWNER);
@@ -369,7 +395,7 @@ static void yukon_poll_stub(void) {
                         kfree_skb(skb);
                     }
                 }
-                g_rx_le[g_yukon.rx_cons].addr = (uint32_t)(uintptr_t)g_rx_bufs[g_yukon.rx_cons];
+                g_rx_le[g_yukon.rx_cons].addr = (uint32_t)vmm_v2p(g_rx_bufs[g_yukon.rx_cons]);
                 g_rx_le[g_yukon.rx_cons].length = YUKON_TX_BUF_SIZE;
                 g_rx_le[g_yukon.rx_cons].ctrl = 0;
                 g_rx_le[g_yukon.rx_cons].opcode = (uint8_t)(OP_PACKET | HW_OWNER);

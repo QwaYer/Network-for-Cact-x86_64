@@ -32,6 +32,11 @@ extern void*    memset(void* s, int c, size_t n);
 
 extern int      msidev_register(pci_device_t *dev, void (*handler)(void));
 extern void     msidev_unregister(int vec);
+/* The physical address behind a pointer the kernel can dereference.  A queue
+ * ring and a descriptor's buffer address are consumed by the device as
+ * *physical* addresses, so they go through vmm_v2p() rather than being
+ * truncated out of the VA. */
+extern uint64_t vmm_v2p(const void* ptr);
 extern void     net_driver_irq_wake(void);
 /* log_level_t: LOG_OK=0 LOG_WARN=1 LOG_ERROR=2 LOG_FAIL=3 (kernel.h) */
 
@@ -109,9 +114,17 @@ static void virtq_alloc(virtqueue_t* vq, uint16_t size) {
 }
 
 static void virtq_activate(virtqueue_t* vq, uint16_t queue_idx) {
+    /* The legacy queue register holds a 32-bit page frame number of the ring's
+     * *physical* address — (uint32_t)ptr / 4096 dropped the high bits before
+     * dividing.  32 bits of PFN reach 16 TiB, so only a ring beyond that is
+     * refused. */
+    uint64_t ring_phys = vmm_v2p(vq->desc);
+    if (ring_phys >> 44) {
+        printk("\x01" "4" "virtio-net: queue ring beyond the 32-bit PFN — not activated");
+        return;
+    }
     outw(io_base + VIRTIO_PCI_QUEUE_SELECT, queue_idx);
-    uint32_t pfn = (uint32_t)(uintptr_t)vq->desc / 4096;
-    outl(io_base + VIRTIO_PCI_QUEUE_PFN, pfn);
+    outl(io_base + VIRTIO_PCI_QUEUE_PFN, (uint32_t)(ring_phys / 4096));
 }
 
 static void virtq_deactivate(uint16_t queue_idx) {
@@ -156,12 +169,12 @@ static void rx_fill(void) {
         virtio_net_hdr_t* hdr = (virtio_net_hdr_t*)skb->data;
         skb->data_offset = sizeof(virtio_net_hdr_t);
 
-        vq_rx.desc[d0].addr  = (uint32_t)(uintptr_t)hdr;
+        vq_rx.desc[d0].addr  = vmm_v2p(hdr);
         vq_rx.desc[d0].len   = sizeof(virtio_net_hdr_t);
         vq_rx.desc[d0].flags = VIRTQ_DESC_F_WRITE | VIRTQ_DESC_F_NEXT;
         vq_rx.desc[d0].next  = d1;
 
-        vq_rx.desc[d1].addr  = (uint32_t)(uintptr_t)(skb->data + skb->data_offset);
+        vq_rx.desc[d1].addr  = vmm_v2p(skb->data + skb->data_offset);
         vq_rx.desc[d1].len   = SKB_MAX_SIZE - sizeof(virtio_net_hdr_t);
         vq_rx.desc[d1].flags = VIRTQ_DESC_F_WRITE;
         vq_rx.desc[d1].next  = 0;
@@ -188,7 +201,7 @@ static int virtio_net_send(skb_t* skb) {
     hdr->csum_offset = 0;
 
     uint16_t d0 = desc_alloc(&vq_tx);
-    vq_tx.desc[d0].addr  = (uint32_t)(uintptr_t)skb_data(skb);
+    vq_tx.desc[d0].addr  = vmm_v2p(skb_data(skb));
     vq_tx.desc[d0].len   = skb_len(skb);
     vq_tx.desc[d0].flags = 0;
     vq_tx.desc[d0].next  = 0;
